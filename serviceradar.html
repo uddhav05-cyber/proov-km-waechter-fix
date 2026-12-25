@@ -85,6 +85,16 @@
   </section>
 
   <section>
+    <h2>Rank your own fleet (upload a CSV)</h2>
+    <p class="note">The file needs the columns <code>car_id</code>, <code>odometer_km</code> and <code>km_since_service</code>;
+      <code>avg_daily_km</code>, <code>load_factor</code> and <code>age_years</code> are optional.
+      Cars are scored against the 120 history cars with the same columns and weights as the table below (scores can differ by under one point).
+      The file goes only to this program on your own computer (127.0.0.1) and is not saved. Limit: 2 MB.</p>
+    <p><input type="file" id="up-file" accept=".csv,text/csv"></p>
+    <div id="up-result"></div>
+  </section>
+
+  <section>
     <h2>Fleet ranked by risk (highest first)</h2>
     <p class="note">The "80% rule" column is the real <code>needs_service</code> decision. Highlighted rows have a suspicious value.</p>
     <p>
@@ -178,6 +188,45 @@ function setupWhatIf(d) {
   slider.oninput = update;
   document.getElementById("wi-reset").onclick = () => { slider.value = real; update(); };
   update();
+}
+
+document.getElementById("up-file").onchange = async event => {
+  const out = document.getElementById("up-result"), file = event.target.files[0];
+  if (!file) return;
+  if (file.size > 2000000) { out.innerHTML = '<p class="warn">The file is too large (limit 2 MB).</p>'; return; }
+  out.textContent = "Ranking...";
+  try {
+    const res = await fetch("/api/rank", {method: "POST", headers: {"Content-Type": "text/csv"}, body: await file.text()});
+    const r = await res.json();
+    out.innerHTML = res.ok ? uploadHtml(r, file.name) : `<p class="warn">Could not use this file: ${esc(r.error)}</p>`;
+  } catch (err) {
+    out.innerHTML = `<p class="warn">Could not reach the ServiceRadar program: ${esc(err.message)}</p>`;
+  }
+};
+
+function uploadHtml(r, name) {
+  const shown = r.rows.slice(0, 300), bad = r.rows.filter(x => x.suspicious);
+  const cards = [
+    [r.total.toLocaleString(), `cars in ${esc(name)}`],
+    [r.flagged.toLocaleString(), `flagged by the real ${data.rules.warn_at_percent}% rule`],
+    [r.suspicious.toLocaleString(), "rows with a suspicious or missing value"],
+    [r.unrankable.toLocaleString(), "rows that could not be ranked (no km_since_service)"],
+  ].map(([n, t]) => `<div class="card"><b>${n}</b><span>${t}</span></div>`).join("");
+  const used = `Score built from: ${r.columns_used.map(esc).join(", ")}.` +
+    (r.columns_not_in_file.length ? ` Not in your file, so not used: ${r.columns_not_in_file.map(esc).join(", ")}.` : "");
+  const list = bad.length
+    ? `<h3 class="warn">&#9888; Suspicious rows</h3><ul>${bad.slice(0, 50).map(x =>
+        `<li><b>${esc(x.id)}</b> (line ${x.row}): ${x.problems.map(esc).join("; ")}</li>`).join("")}</ul>` +
+      (bad.length > 50 ? `<p class="note">...and ${bad.length - 50} more.</p>` : "")
+    : "<p>No suspicious rows found.</p>";
+  const rows = shown.map(x => `<tr class="${x.suspicious ? "suspicious" : ""}"><td>${esc(x.id)}${x.suspicious ? " &#9888;" : ""}</td>` +
+    `<td>${x.risk === null ? '<span class="tag none">not ranked</span>' : bar(x.risk, "var(--blue)") + " " + x.risk}</td>` +
+    `<td>${x.wear_percent === null ? "" : bar(x.wear_percent, x.flagged ? "var(--red)" : "#7a8696") + " " + x.wear_percent + "%"}</td>` +
+    `<td>${x.flagged === null ? "" : `<span class="tag ${x.flagged ? "flag" : "none"}">${x.flagged ? "flagged" : "not flagged"}</span>`}</td>` +
+    `<td class="num">${x.km_since_service === null ? "" : x.km_since_service.toLocaleString()}</td></tr>`).join("");
+  return `<div class="cards">${cards}</div><p class="note">${used} A ranking aid, not a prediction.</p>${list}` +
+    `<h3>Ranked by risk, highest first${r.rows.length > shown.length ? ` (first ${shown.length} of ${r.rows.length.toLocaleString()})` : ""}</h3>` +
+    `<div class="scroll"><table><tr><th>Car</th><th>Risk (0-100)</th><th>Wear since service</th><th>${data.rules.warn_at_percent}% rule</th><th>km since service</th></tr>${rows}</table></div>`;
 }
 
 function renderHoldout(h, rules) {

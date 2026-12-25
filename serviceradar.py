@@ -17,6 +17,7 @@ import proveit
 from fleet_report import car_wear, fleet_summary
 from km_wachter import SERVICE_INTERVAL_KM, WARN_AT_PERCENT, needs_service, wear_percent
 
+MAX_UPLOAD_BYTES = 2_000_000
 SAMPLE_FILE = "fleet_sample.json"
 PAGE_FILE = "serviceradar.html"
 HOST, PORT = "127.0.0.1", 8000         # only reachable from this computer
@@ -70,6 +71,12 @@ def holdout() -> dict:
     return proveit.holdout_payload(pd.read_csv(analyze.HISTORY_FILE))
 
 
+@functools.cache
+def history_scorer() -> proveit.Scorer:
+    """The risk score fitted on all 120 history cars, used to rank uploaded fleets."""
+    return proveit.Scorer(pd.read_csv(analyze.HISTORY_FILE))
+
+
 def build_payload() -> dict:
     """Everything the page needs, as plain JSON-able data."""
     cars, gaps = history_cars()
@@ -106,8 +113,25 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
-    def send_body(self, body: bytes, content_type: str) -> None:
-        self.send_response(200)
+    def do_POST(self) -> None:
+        if self.path != "/api/rank":
+            self.send_error(404)
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_UPLOAD_BYTES:
+            self.send_json({"error": f"The file is too large (limit {MAX_UPLOAD_BYTES // 1_000_000} MB)."}, 413)
+            return
+        try:
+            text = self.rfile.read(length).decode("utf-8-sig")
+            self.send_json(proveit.rank_upload(text, history_scorer()))
+        except (ValueError, UnicodeDecodeError) as error:
+            self.send_json({"error": str(error)}, 400)
+
+    def send_json(self, data: dict, status: int = 200) -> None:
+        self.send_body(json.dumps(data).encode(), "application/json", status)
+
+    def send_body(self, body: bytes, content_type: str, status: int = 200) -> None:
+        self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
