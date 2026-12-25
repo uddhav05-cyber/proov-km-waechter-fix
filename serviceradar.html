@@ -2,28 +2,146 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ServiceRadar</title>
 <style>
-  body { font-family: system-ui, sans-serif; margin: 2rem; color: #1b1f24; }
-  table { border-collapse: collapse; }
-  th, td { padding: 4px 10px; text-align: right; border-bottom: 1px solid #ddd; }
-  th:first-child, td:first-child { text-align: left; }
+  :root { --ink: #1b1f24; --muted: #5b6573; --line: #e3e7ec; --bg: #f5f7fa;
+          --blue: #2563eb; --red: #c62828; --amber: #b26a00; --green: #2e7d32; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0; color: var(--ink); background: var(--bg); }
+  header { background: #0f172a; color: #fff; padding: 1.2rem 2rem; }
+  header h1 { margin: 0; font-size: 1.6rem; }
+  header p { margin: .2rem 0 0; color: #b6c2d4; }
+  main { max-width: 1100px; margin: 0 auto; padding: 1.2rem 2rem 3rem; }
+  .banner { background: #fff8e1; border: 1px solid #f0d58a; border-radius: 8px; padding: .8rem 1rem; margin: 1rem 0; }
+  .cards { display: flex; gap: 12px; flex-wrap: wrap; margin: 1rem 0; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: .8rem 1rem; flex: 1 1 200px; }
+  .card b { display: block; font-size: 1.7rem; }
+  .card span { color: var(--muted); font-size: .9rem; }
+  section { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 1rem 1.2rem; margin: 1rem 0; }
+  h2 { margin: 0 0 .5rem; font-size: 1.1rem; }
+  .note { color: var(--muted); font-size: .9rem; margin: .2rem 0 .8rem; }
+  table { border-collapse: collapse; width: 100%; font-size: .92rem; }
+  th, td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+  th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: #fff; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .bar { background: #eef1f5; border-radius: 4px; height: 10px; width: 110px; display: inline-block; vertical-align: middle; }
+  .bar i { display: block; height: 100%; border-radius: 4px; }
+  .tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: .8rem; }
+  .flag { background: #fde8e8; color: var(--red); }
+  .broke { background: #fff0d6; color: var(--amber); }
+  .ok { background: #e6f4e7; color: var(--green); }
+  .none { background: #eceff3; color: var(--muted); }
+  tr.suspicious td { background: #fff3cd; }
+  .scroll { max-height: 520px; overflow: auto; }
+  label { margin-right: 1rem; font-size: .92rem; }
+  .warn { color: var(--amber); font-weight: 600; }
 </style>
 </head>
 <body>
-<h1>ServiceRadar</h1>
-<p id="rules">Loading...</p>
-<table id="cars"></table>
+<header>
+  <h1>ServiceRadar</h1>
+  <p>Which cars to look at first. Built on the real KM-W&auml;chter code. (Vossberg Mobility is a fictional company.)</p>
+</header>
+<main>
+  <div class="banner">
+    <b>Read this first:</b> the risk score is a <b>ranking aid</b>, not a breakdown prediction.
+    It orders <span id="n-cars">120</span> cars by how much they resemble the cars that broke down in the history file.
+    With only a small sample, treat it as a way to decide who to look at first, not as a forecast.
+  </div>
+
+  <div class="cards" id="cards"></div>
+
+  <section id="suspicious-box" hidden>
+    <h2 class="warn">&#9888; Suspicious data</h2>
+    <p class="note" id="suspicious-text"></p>
+  </section>
+
+  <section>
+    <h2>Which columns actually separate the cars that broke down?</h2>
+    <p class="note">Gap = how far apart the two groups' averages are, in standard deviations of the column. Only columns with a clear gap feed the risk score.</p>
+    <table id="gaps"></table>
+  </section>
+
+  <section>
+    <h2>Fleet ranked by risk (highest first)</h2>
+    <p class="note">The "80% rule" column is the real <code>needs_service</code> decision. Highlighted rows have a suspicious value.</p>
+    <p>
+      <label><input type="checkbox" id="f-missed"> only breakdowns the 80% rule did not flag</label>
+      <label><input type="checkbox" id="f-susp"> only suspicious rows</label>
+      <span class="note" id="count"></span>
+    </p>
+    <div class="scroll"><table id="cars"></table></div>
+  </section>
+
+  <section>
+    <h2>Nightly report on the sample fleet</h2>
+    <p class="note" id="sample-note"></p>
+    <table id="sample"></table>
+  </section>
+</main>
+
 <script>
+const esc = s => String(s).replace(/[&<>"]/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[ch]));
+const bar = (pct, color) => `<span class="bar"><i style="width:${Math.min(100, Math.max(0, pct))}%;background:${color}"></i></span>`;
+const labels = {odometer_km: "Total mileage (odometer_km)", km_since_service: "km since last service",
+                avg_daily_km: "Average daily km", load_factor: "Load factor", age_years: "Age in years"};
+let data;
+
 fetch("/api/data").then(r => r.json()).then(d => {
-  document.getElementById("rules").textContent =
-    `Rule: flag a car at ${d.rules.warn_at_percent}% of its ${d.rules.service_interval_km} km service interval.`;
-  const rows = d.history.cars.map(c =>
-    `<tr><td>${c.id}</td><td>${c.risk}</td><td>${c.wear_percent}%</td>` +
-    `<td>${c.flagged ? "flagged" : ""}</td><td>${c.broke_down ? "broke down" : ""}</td></tr>`);
-  document.getElementById("cars").innerHTML =
-    "<tr><th>Car</th><th>Risk</th><th>Wear</th><th>80% rule</th><th>History</th></tr>" + rows.join("");
+  data = d;
+  const h = d.history;
+  document.getElementById("n-cars").textContent = h.count;
+  document.getElementById("cards").innerHTML = [
+    [h.count, "cars in the history file"],
+    [h.broke_down, "later broke down"],
+    [`${h.flagged_by_rule}`, `flagged by the ${d.rules.warn_at_percent}% rule (of ${d.rules.service_interval_km} km)`],
+    [`${h.breakdowns_caught_by_rule} of ${h.broke_down}`, "breakdowns the rule had flagged"],
+    [h.breakdowns_missed_by_rule, "breakdowns the rule had NOT flagged"],
+  ].map(([n, t]) => `<div class="card"><b>${n}</b><span>${t}</span></div>`).join("");
+
+  if (h.suspicious.length) {
+    document.getElementById("suspicious-box").hidden = false;
+    document.getElementById("suspicious-text").textContent =
+      `${h.suspicious.join(", ")}: km since last service is larger than the car's whole odometer reading, which is impossible. ` +
+      `These rows are kept in the ranking (so nothing is hidden) but highlighted. Check the source data.`;
+  }
+
+  document.getElementById("gaps").innerHTML =
+    "<tr><th>Column</th><th>Broke down (avg)</th><th>Did not (avg)</th><th>Gap</th><th>Used in score?</th></tr>" +
+    h.gaps.map(g => `<tr><td>${esc(labels[g.column] || g.column)}</td><td class="num">${g.mean_broke}</td><td class="num">${g.mean_ok}</td>` +
+      `<td>${bar(Math.abs(g.gap_in_std) * 100, g.used_in_score ? "var(--blue)" : "#b7bfca")} ${g.gap_in_std}</td>` +
+      `<td><span class="tag ${g.used_in_score ? "ok" : "none"}">${g.used_in_score ? "yes" : "no real gap"}</span></td></tr>`).join("");
+
+  const s = d.sample;
+  document.getElementById("sample-note").textContent =
+    `${s.summary.count} cars, ${s.summary.due} due for service, average wear ${s.summary.average_wear}% ` +
+    `(cars with no last-service reading are not flagged and are left out of the average).`;
+  document.getElementById("sample").innerHTML =
+    "<tr><th>Car</th><th>Odometer</th><th>Wear</th><th>80% rule</th></tr>" +
+    s.cars.map(c => `<tr><td>${esc(c.id)}</td><td class="num">${c.odometer.toLocaleString()} km</td>` +
+      `<td>${c.wear_percent === null ? '<span class="tag none">no reading</span>' : bar(c.wear_percent, "var(--red)") + " " + c.wear_percent + "%"}</td>` +
+      `<td><span class="tag ${c.flagged ? "flag" : "ok"}">${c.flagged ? "service due" : "not due"}</span></td></tr>`).join("");
+
+  render();
 });
+
+function render() {
+  const missed = document.getElementById("f-missed").checked;
+  const susp = document.getElementById("f-susp").checked;
+  const cars = data.history.cars.filter(c => (!missed || (c.broke_down && !c.flagged)) && (!susp || c.suspicious));
+  document.getElementById("count").textContent = `Showing ${cars.length} of ${data.history.count} cars.`;
+  document.getElementById("cars").innerHTML =
+    "<tr><th>Car</th><th>Risk (0-100)</th><th>Wear since service</th><th>80% rule</th><th>History</th><th>km since service</th><th>km/day</th><th>Load</th></tr>" +
+    cars.map(c => `<tr class="${c.suspicious ? "suspicious" : ""}"><td>${esc(c.id)}${c.suspicious ? ' <span title="km since service is larger than the odometer">&#9888;</span>' : ""}</td>` +
+      `<td>${bar(c.risk, "var(--blue)")} ${c.risk}</td>` +
+      `<td>${bar(c.wear_percent, c.flagged ? "var(--red)" : "#7a8696")} ${c.wear_percent}%</td>` +
+      `<td><span class="tag ${c.flagged ? "flag" : "none"}">${c.flagged ? "flagged" : "not flagged"}</span></td>` +
+      `<td>${c.broke_down ? '<span class="tag broke">broke down</span>' : ""}</td>` +
+      `<td class="num">${c.km_since_service.toLocaleString()}</td><td class="num">${c.avg_daily_km}</td><td class="num">${c.load_factor}</td></tr>`).join("");
+}
+document.getElementById("f-missed").onchange = render;
+document.getElementById("f-susp").onchange = render;
 </script>
 </body>
 </html>
