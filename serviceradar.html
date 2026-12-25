@@ -64,6 +64,20 @@
   </section>
 
   <section>
+    <h2>What-if: move the warning limit (simulation only)</h2>
+    <p class="note">Drag the slider to see what a different warning limit <i>would have</i> flagged among the 120 history cars.
+      This only recalculates on this page, in hindsight. The real rule (<span id="wi-rule"></span>) in the code and in
+      <code>settings.cfg</code> is not changed.</p>
+    <p>
+      <input type="range" id="wi-slider" min="10" max="150" step="1" style="width: 320px; vertical-align: middle">
+      <b id="wi-value" style="font-size: 1.3rem; margin: 0 .6rem"></b>
+      <button id="wi-reset" type="button">Back to the real rule</button>
+    </p>
+    <div class="cards" id="wi-cards"></div>
+    <p class="note" id="wi-note"></p>
+  </section>
+
+  <section>
     <h2>Hold-out test: does the score work on cars it has not seen?</h2>
     <p class="note"><b>Ranking evaluation, not a forecast.</b> The cars are split into training cars and unseen test cars.
       The score's columns and weights are learned from the training cars only; the test cars are then ranked and compared with what really happened.</p>
@@ -120,6 +134,7 @@ fetch("/api/data").then(r => r.json()).then(d => {
       `<td>${bar(Math.abs(g.gap_in_std) * 100, g.used_in_score ? "var(--blue)" : "#b7bfca")} ${g.gap_in_std}</td>` +
       `<td><span class="tag ${g.used_in_score ? "ok" : "none"}">${g.used_in_score ? "yes" : "no real gap"}</span></td></tr>`).join("");
 
+  setupWhatIf(d);
   renderHoldout(d.holdout, d.rules);
 
   const s = d.sample;
@@ -134,6 +149,36 @@ fetch("/api/data").then(r => r.json()).then(d => {
 
   render();
 });
+
+function setupWhatIf(d) {
+  const slider = document.getElementById("wi-slider"), cars = d.history.cars, interval = d.rules.service_interval_km;
+  const real = d.rules.warn_at_percent;
+  document.getElementById("wi-rule").textContent = `flag at ${real}% of ${interval.toLocaleString()} km`;
+  const count = limit => {
+    const flagged = cars.filter(c => c.km_since_service / interval * 100 >= limit);
+    const caught = flagged.filter(c => c.broke_down).length;
+    return {flagged: flagged.length, caught, missed: d.history.broke_down - caught, quiet: flagged.length - caught};
+  };
+  const baseline = count(real);
+  const delta = (now, then) => now === then ? "same as the real rule" : `${now > then ? "+" : ""}${now - then} vs the real rule`;
+  function update() {
+    const limit = Number(slider.value), now = count(limit);
+    document.getElementById("wi-value").textContent = `${limit}%` + (limit === real ? " (real rule)" : "");
+    document.getElementById("wi-cards").innerHTML = [
+      [now.flagged, `cars flagged, ${delta(now.flagged, baseline.flagged)}`],
+      [`${now.caught} of ${d.history.broke_down}`, `breakdowns among the flagged cars, ${delta(now.caught, baseline.caught)}`],
+      [now.missed, `breakdowns not flagged, ${delta(now.missed, baseline.missed)}`],
+      [now.quiet, `flagged cars that did not break down (workshop visits, in hindsight), ${delta(now.quiet, baseline.quiet)}`],
+    ].map(([n, t]) => `<div class="card"><b>${n}</b><span>${t}</span></div>`).join("");
+    document.getElementById("wi-note").textContent =
+      "A lower limit flags more cars and catches more breakdowns, but sends more healthy cars to the workshop. " +
+      "Uses the same 120 cars as the rest of the page, including the suspicious rows, so the real-rule numbers match the cards at the top.";
+  }
+  slider.value = real;
+  slider.oninput = update;
+  document.getElementById("wi-reset").onclick = () => { slider.value = real; update(); };
+  update();
+}
 
 function renderHoldout(h, rules) {
   const r = h.repeat, pct = x => Math.round(x * 100) + "%";
