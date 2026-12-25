@@ -1,0 +1,89 @@
+# serviceradar.py
+# ServiceRadar: a one-page fleet dashboard built on the real KM-Waechter code.
+# Everything it shows is computed by km_wachter.py, fleet_report.py and analyze.py.
+#
+#   python serviceradar.py --json     print the data the page shows
+#   python serviceradar.py            serve the page on http://127.0.0.1:8000
+
+import json
+import sys
+
+import pandas as pd
+
+import analyze
+from fleet_report import car_wear, fleet_summary
+from km_wachter import SERVICE_INTERVAL_KM, WARN_AT_PERCENT, needs_service, wear_percent
+
+SAMPLE_FILE = "fleet_sample.json"
+
+
+def history_cars() -> tuple[list[dict], pd.DataFrame]:
+    """Rank the 120-car history by risk and apply the real service rule to each car."""
+    df = pd.read_csv(analyze.HISTORY_FILE)
+    gaps = analyze.column_gaps(df)
+    df["risk"] = analyze.risk_scores(df, gaps)
+    cars = []
+    for row in df.sort_values("risk", ascending=False).itertuples():
+        # fleet_history.csv has km since service; the rule works on the last-service reading.
+        car = {"id": row.car_id, "odometer": row.odometer_km,
+               "last_service_km": row.odometer_km - row.km_since_service}
+        cars.append({
+            "id": row.car_id,
+            "odometer_km": int(row.odometer_km),
+            "km_since_service": int(row.km_since_service),
+            "avg_daily_km": int(row.avg_daily_km),
+            "load_factor": float(row.load_factor),
+            "age_years": int(row.age_years),
+            "broke_down": bool(row.broke_down),
+            "wear_percent": round(wear_percent(row.km_since_service, SERVICE_INTERVAL_KM), 1),
+            "flagged": bool(needs_service(car)),
+            "risk": round(float(row.risk), 1),
+            # An impossible reading: more km since service than the car has ever driven.
+            "suspicious": bool(row.km_since_service > row.odometer_km),
+        })
+    return cars, gaps
+
+
+def sample_fleet() -> dict:
+    """Run the real nightly summary on fleet_sample.json, one row per car."""
+    with open(SAMPLE_FILE, encoding="utf-8") as f:
+        fleet = json.load(f)
+    rows = []
+    for car in fleet:
+        wear = car_wear(car)
+        rows.append({"id": car["id"], "odometer": car["odometer"],
+                     "wear_percent": None if wear is None else round(wear, 1),
+                     "flagged": needs_service(car)})
+    summary = fleet_summary(fleet)
+    summary["average_wear"] = round(summary["average_wear"], 1)
+    return {"summary": summary, "cars": rows}
+
+
+def build_payload() -> dict:
+    """Everything the page needs, as plain JSON-able data."""
+    cars, gaps = history_cars()
+    flagged = [c for c in cars if c["flagged"]]
+    broke = [c for c in cars if c["broke_down"]]
+    return {
+        "rules": {"service_interval_km": SERVICE_INTERVAL_KM, "warn_at_percent": WARN_AT_PERCENT},
+        "history": {
+            "cars": cars,
+            "count": len(cars),
+            "broke_down": len(broke),
+            "flagged_by_rule": len(flagged),
+            "breakdowns_caught_by_rule": sum(c["broke_down"] for c in flagged),
+            "breakdowns_missed_by_rule": sum(not c["flagged"] for c in broke),
+            "suspicious": [c["id"] for c in cars if c["suspicious"]],
+            "gaps": [{"column": col, "mean_broke": round(r.mean_broke, 2), "mean_ok": round(r.mean_ok, 2),
+                      "gap_in_std": round(r.gap_in_std, 2), "used_in_score": bool(abs(r.gap_in_std) >= analyze.GAP_MIN)}
+                     for col, r in gaps.iterrows()],
+        },
+        "sample": sample_fleet(),
+    }
+
+
+if __name__ == "__main__":
+    if "--json" in sys.argv:
+        print(json.dumps(build_payload(), indent=2))
+    else:
+        print("The web server comes in step 2. For now, run: python serviceradar.py --json")
