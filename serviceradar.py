@@ -5,6 +5,7 @@
 #   python serviceradar.py --json     print the data the page shows
 #   python serviceradar.py            serve the page on http://127.0.0.1:8000
 
+import functools
 import json
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -12,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pandas as pd
 
 import analyze
+import proveit
 from fleet_report import car_wear, fleet_summary
 from km_wachter import SERVICE_INTERVAL_KM, WARN_AT_PERCENT, needs_service, wear_percent
 
@@ -62,6 +64,12 @@ def sample_fleet() -> dict:
     return {"summary": summary, "cars": rows}
 
 
+@functools.cache
+def holdout() -> dict:
+    """The hold-out evaluation, computed once (it repeats the split 100 times)."""
+    return proveit.holdout_payload(pd.read_csv(analyze.HISTORY_FILE))
+
+
 def build_payload() -> dict:
     """Everything the page needs, as plain JSON-able data."""
     cars, gaps = history_cars()
@@ -81,6 +89,7 @@ def build_payload() -> dict:
                       "gap_in_std": round(r.gap_in_std, 2), "used_in_score": bool(abs(r.gap_in_std) >= analyze.GAP_MIN)}
                      for col, r in gaps.iterrows()],
         },
+        "holdout": holdout(),
         "sample": sample_fleet(),
     }
 

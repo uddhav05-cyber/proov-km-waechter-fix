@@ -64,6 +64,13 @@
   </section>
 
   <section>
+    <h2>Hold-out test: does the score work on cars it has not seen?</h2>
+    <p class="note"><b>Ranking evaluation, not a forecast.</b> The cars are split into training cars and unseen test cars.
+      The score's columns and weights are learned from the training cars only; the test cars are then ranked and compared with what really happened.</p>
+    <div id="holdout"></div>
+  </section>
+
+  <section>
     <h2>Fleet ranked by risk (highest first)</h2>
     <p class="note">The "80% rule" column is the real <code>needs_service</code> decision. Highlighted rows have a suspicious value.</p>
     <p>
@@ -113,6 +120,8 @@ fetch("/api/data").then(r => r.json()).then(d => {
       `<td>${bar(Math.abs(g.gap_in_std) * 100, g.used_in_score ? "var(--blue)" : "#b7bfca")} ${g.gap_in_std}</td>` +
       `<td><span class="tag ${g.used_in_score ? "ok" : "none"}">${g.used_in_score ? "yes" : "no real gap"}</span></td></tr>`).join("");
 
+  renderHoldout(d.holdout, d.rules);
+
   const s = d.sample;
   document.getElementById("sample-note").textContent =
     `${s.summary.count} cars, ${s.summary.due} due for service, average wear ${s.summary.average_wear}% ` +
@@ -125,6 +134,38 @@ fetch("/api/data").then(r => r.json()).then(d => {
 
   render();
 });
+
+function renderHoldout(h, rules) {
+  const r = h.repeat, pct = x => Math.round(x * 100) + "%";
+  const cards = [
+    [`${h.train_count} / ${h.test_count}`, `training cars / unseen test cars (${h.test_breakdowns} of the test cars broke down; split seed ${h.seed})`],
+    [h.auc, `how well the score ranks the unseen cars (0.5 = coin flip, 1.0 = perfect). Wear alone: ${h.auc_wear_only}`],
+    [`${r.auc_median}`, `same measure over ${r.splits} different random splits (middle 80%: ${r.auc_p10} to ${r.auc_p90}). Wear alone: ${r.wear_median}`],
+    [`${h.rule_caught} vs ${h.top_caught}`, `breakdowns found by the ${rules.warn_at_percent}% rule (${h.rule_flagged} cars flagged) vs. the same number of top-risk cars`],
+  ].map(([n, t]) => `<div class="card"><b>${n}</b><span>${t}</span></div>`).join("");
+
+  const reading = [
+    r.above_chance_share >= 0.95
+      ? `On unseen cars the score ranks cars that broke down above cars that did not in ${pct(r.above_chance_share)} of ${r.splits} splits: better than chance.`
+      : `The score is not reliably better than chance on unseen cars (above chance in only ${pct(r.above_chance_share)} of ${r.splits} splits).`,
+    `It beats ranking by km since service alone in ${pct(r.beats_wear_share)} of the splits, so the extra columns ` +
+      (r.beats_wear_share >= 0.9 ? "clearly help." : r.beats_wear_share >= 0.6 ? "help a little, not a lot." : "do not reliably help."),
+    r.risk_at_least_rule_share < 0.7
+      ? `At the same workshop budget it does <b>not</b> clearly beat the ${rules.warn_at_percent}% rule: it found as many breakdowns as the rule in ${pct(r.risk_at_least_rule_share)} of the splits (middle result: ${r.risk_caught_median} vs ${r.rule_caught_median}).`
+      : `At the same workshop budget it found at least as many breakdowns as the ${rules.warn_at_percent}% rule in ${pct(r.risk_at_least_rule_share)} of the splits.`,
+    `Only ${h.test_count} test cars and ${h.test_breakdowns} breakdowns in one split, and ${r.splits} splits that reuse the same 120 cars: treat this as a sanity check, not proof.`,
+  ].map(t => `<li>${t}</li>`).join("");
+
+  const rows = h.test_cars.map(c =>
+    `<tr><td>${esc(c.id)}</td><td>${bar(c.risk, "var(--blue)")} ${c.risk}</td><td class="num">${c.km_since_service.toLocaleString()}</td>` +
+    `<td><span class="tag ${c.flagged ? "flag" : "none"}">${c.flagged ? "flagged" : "not flagged"}</span></td>` +
+    `<td>${c.broke_down ? '<span class="tag broke">broke down</span>' : ""}</td></tr>`).join("");
+
+  document.getElementById("holdout").innerHTML =
+    `<div class="cards">${cards}</div><p><b>How to read it</b></p><ul>${reading}</ul>` +
+    `<details><summary>The ${h.test_count} unseen test cars, ranked by the score from training cars</summary>` +
+    `<div class="scroll"><table><tr><th>Car</th><th>Risk (0-100)</th><th>km since service</th><th>${rules.warn_at_percent}% rule</th><th>What happened</th></tr>${rows}</table></div></details>`;
+}
 
 function render() {
   const missed = document.getElementById("f-missed").checked;
