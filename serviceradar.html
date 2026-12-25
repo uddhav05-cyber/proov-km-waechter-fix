@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ServiceRadar</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem; color: #1b1f24; }
+  table { border-collapse: collapse; }
+  th, td { padding: 4px 10px; text-align: right; border-bottom: 1px solid #ddd; }
+  th:first-child, td:first-child { text-align: left; }
+</style>
+</head>
+<body>
+<h1>ServiceRadar</h1>
+<p id="rules">Loading...</p>
+<table id="cars"></table>
+<script>
+fetch("/api/data").then(r => r.json()).then(d => {
+  document.getElementById("rules").textContent =
+    `Rule: flag a car at ${d.rules.warn_at_percent}% of its ${d.rules.service_interval_km} km service interval.`;
+  const rows = d.history.cars.map(c =>
+    `<tr><td>${c.id}</td><td>${c.risk}</td><td>${c.wear_percent}%</td>` +
+    `<td>${c.flagged ? "flagged" : ""}</td><td>${c.broke_down ? "broke down" : ""}</td></tr>`);
+  document.getElementById("cars").innerHTML =
+    "<tr><th>Car</th><th>Risk</th><th>Wear</th><th>80% rule</th><th>History</th></tr>" + rows.join("");
+});
+</script>
+</body>
+</html>

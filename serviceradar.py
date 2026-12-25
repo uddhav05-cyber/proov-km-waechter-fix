@@ -7,6 +7,7 @@
 
 import json
 import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pandas as pd
 
@@ -15,6 +16,8 @@ from fleet_report import car_wear, fleet_summary
 from km_wachter import SERVICE_INTERVAL_KM, WARN_AT_PERCENT, needs_service, wear_percent
 
 SAMPLE_FILE = "fleet_sample.json"
+PAGE_FILE = "serviceradar.html"
+HOST, PORT = "127.0.0.1", 8000         # only reachable from this computer
 
 
 def history_cars() -> tuple[list[dict], pd.DataFrame]:
@@ -82,8 +85,29 @@ def build_payload() -> dict:
     }
 
 
+class Handler(BaseHTTPRequestHandler):
+    """Serves the single page at / and its data at /api/data."""
+
+    def do_GET(self) -> None:
+        if self.path == "/api/data":
+            self.send_body(json.dumps(build_payload()).encode(), "application/json")
+        elif self.path in ("/", "/index.html"):
+            with open(PAGE_FILE, "rb") as f:
+                self.send_body(f.read(), "text/html; charset=utf-8")
+        else:
+            self.send_error(404)
+
+    def send_body(self, body: bytes, content_type: str) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
 if __name__ == "__main__":
     if "--json" in sys.argv:
         print(json.dumps(build_payload(), indent=2))
     else:
-        print("The web server comes in step 2. For now, run: python serviceradar.py --json")
+        print(f"ServiceRadar is running: open http://{HOST}:{PORT} in your browser (Ctrl+C to stop)")
+        HTTPServer((HOST, PORT), Handler).serve_forever()
